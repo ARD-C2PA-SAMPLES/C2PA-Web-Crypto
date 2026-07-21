@@ -1,0 +1,71 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>c2pa-web oracle</title></head>
+<body>
+<h1>c2pa-web WASM oracle</h1>
+<pre id="status">loading…</pre>
+<pre id="out"></pre>
+<script type="module">
+import './dist/entry.js'
+
+const FORMAT = 'video/mp4'
+const statusEl = document.getElementById('status')
+const outEl = document.getElementById('out')
+
+async function buf (path) {
+  const r = await fetch(path)
+  if (!r.ok) throw new Error(`${r.status} ${path}`)
+  return await r.arrayBuffer()
+}
+
+// `trust` selects the trust-on capture (smaller: validation result only).
+async function capture (spec, trust) {
+  const frag = trust ? window.__trustFragment : window.__oracleFragment
+  const whole = trust ? window.__trustBlob : window.__oracleBlob
+  if (spec.mp4) {
+    return { blob: await whole(FORMAT, await buf(`../fixtures/${spec.mp4}`)) }
+  }
+  const initBuf = await buf(`../fixtures/${spec.init}`)
+  const entry = { initBlob: await whole(FORMAT, initBuf), byStep: {} }
+  for (const segPath of spec.segments) {
+    entry.byStep[segPath.split('/').pop()] = await frag(FORMAT, initBuf, await buf(`../fixtures/${segPath}`))
+  }
+  return entry
+}
+
+async function run () {
+  while (!window.__oracleReady) await new Promise(r => setTimeout(r, 50))
+  const trustOn = new URLSearchParams(location.search).get('trust') === '1'
+  const fileName = trustOn ? 'oracle-trust.json' : 'oracle.json'
+  if (trustOn) {
+    // load the trust lists and init the trust-enabled SDK
+    const [anchors, allowed, cfg] = await Promise.all([
+      (await fetch('../fixtures/trust/anchors.pem')).text(),
+      (await fetch('../fixtures/trust/allowed.sha256.txt')).text(),
+      (await fetch('../fixtures/trust/store.cfg')).text()
+    ])
+    window.__initTrust(anchors, allowed, cfg)
+  }
+  const streams = await (await fetch('../fixtures/streams.json')).json()
+  const summary = {}
+  for (const [name, spec] of Object.entries(streams)) {
+    statusEl.textContent = `running ${name}…`
+    try {
+      const entry = await capture(spec, trustOn)
+      const resp = await fetch(`http://127.0.0.1:8794/save?name=${name}&file=${fileName}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(entry)
+      })
+      summary[name] = 'saved:' + resp.status
+    } catch (e) {
+      summary[name] = 'ERROR:' + e
+    }
+    outEl.textContent = JSON.stringify(summary, null, 2)
+  }
+  window.__summary = summary
+  window.__done = true
+  statusEl.textContent = 'done'
+}
+run().catch(e => { statusEl.textContent = 'ERROR: ' + e; window.__done = true; window.__error = String(e) })
+</script>
+</body>
+</html>

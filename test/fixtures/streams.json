@@ -1,0 +1,13 @@
+{
+  "real_extend_v1": { "init": "real_extend_v1/AVC540/init.mp4", "segments": ["real_extend_v1/AVC540/seg-00001.m4s", "real_extend_v1/AVC540/seg-00002.m4s", "real_extend_v1/AVC540/seg-00003.m4s"] },
+  "real_v1": { "init": "real_v1/AVC540/init.mp4", "segments": ["real_v1/AVC540/seg-00001.m4s", "real_v1/AVC540/seg-00002.m4s", "real_v1/AVC540/seg-00003.m4s"] },
+  "schattenflotte_v3": { "init": "schattenflotte_v3/AVC540/init.mp4", "segments": ["schattenflotte_v3/AVC540/seg-00001.m4s", "schattenflotte_v3/AVC540/seg-00002.m4s", "schattenflotte_v3/AVC540/seg-00003.m4s"] },
+  "genai_v1": { "init": "genai_v1/AVC540/init.mp4", "segments": ["genai_v1/AVC540/seg-00001.m4s", "genai_v1/AVC540/seg-00002.m4s", "genai_v1/AVC540/seg-00003.m4s"] },
+  "gaza_v1": { "init": "gaza_v1/AVC540/init.mp4", "segments": ["gaza_v1/AVC540/seg-00001.m4s", "gaza_v1/AVC540/seg-00002.m4s", "gaza_v1/AVC540/seg-00003.m4s"] },
+  "gl1": { "init": "gl1/init.mp4", "segments": ["gl1/seg-0.m4s", "gl1/seg-1.m4s", "gl1/seg-2.m4s"] },
+  "c2pa5": { "init": "c2pa5/init.mp4", "segments": ["c2pa5/seg-1.m4s", "c2pa5/seg-2.m4s", "c2pa5/seg-3.m4s"] },
+  "cloudfront": { "init": "cloudfront/init.mp4", "segments": ["cloudfront/seg-0.m4s", "cloudfront/seg-1.m4s", "cloudfront/seg-2.m4s"] },
+  "firefly_meta": { "init": "firefly_meta/init.mp4", "segments": ["firefly_meta/seg-1.m4s", "firefly_meta/seg-2.m4s", "firefly_meta/seg-3.m4s"] },
+  "nagr_s3": { "mp4": "nagr_s3/asset.mp4" },
+  "nagr_nt": { "mp4": "nagr_nt/asset.mp4" }
+}

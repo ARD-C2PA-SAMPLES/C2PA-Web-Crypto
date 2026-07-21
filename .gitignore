@@ -1,0 +1,9 @@
+node_modules
+dist
+# Media fixtures under test/fixtures/ ARE committed on purpose: their upstream
+# sources are ephemeral (Akamai/CloudFront URLs, oracle captures whose origin
+# URLs were never recorded) so the parity suite must be self-contained. Do not
+# re-add *.mp4/*.m4s/*.m4a ignores here. (They never reach npm — package.json
+# `files` ships dist/ only.)
+test/oracle/dist
+.code-review-graph

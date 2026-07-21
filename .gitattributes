@@ -1,0 +1,14 @@
+# Fixture media are binary. Without this, core.autocrlf=true mangles LF<->CRLF
+# on checkout and corrupts the bytes — which breaks the C2PA hard-binding hash
+# verification that these very fixtures exist to test. Do not remove.
+*.mp4 binary
+*.m4s binary
+*.m4a binary
+*.wasm binary
+
+# Playlists and expectation/config text stay LF so hashes/diffs are stable
+# across platforms regardless of core.autocrlf.
+*.m3u8 text eol=lf
+*.json text eol=lf
+*.pem text eol=lf
+*.cfg text eol=lf
