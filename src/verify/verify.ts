@@ -21,21 +21,14 @@ import { parseAllFragmentMerkle, parseMerkleMaps, verifyFragment, verifyInitHash
 import { decode } from '../cbor/decode'
 import { computeBmffHash, subsetsAreWellFormed, webcryptoDigestForC2pa, type BmffExclusion } from '../bmff/bmffHash'
 import { buildTrustStore, evaluateTrust, type TrustStore } from '../x509/trust'
-import { DEFAULT_C2PA_TRUST_ANCHORS, DEFAULT_TRUST_CONFIG } from '../x509/c2paTrustAnchors'
+import { DEFAULT_TRUST_CONFIG } from '../x509/defaultTrustConfig'
 import { validateAssertions } from './validateAssertions'
-import { hardBindingCountIssues, ingredientManifestIssues, isHardBinding, redactionIssues, resolveBindingManifest, unverifiedHardBindingCode } from './structuralChecks'
+import { actionIssues, ingredientAssertionIssues, hardBindingCountIssues, ingredientManifestIssues, isHardBinding, redactionIssues, resolveBindingManifest, unverifiedHardBindingCode } from './structuralChecks'
 import { validateCawgIdentity } from '../cawg/validateIdentity'
 import { parseCertificate } from '../x509/parseCert'
 import { checkStapledOcsp, ocspValsFromHeader } from '../x509/verifyOcsp'
+import { dropAttestedIngredientStatuses } from './ingredientAttestations'
 
-/** The C2PA root anchors used for timestamp trust when the caller supplies none. Built once. */
-let defaultTimestampStore: TrustStore | null | undefined
-function getDefaultTimestampStore (): TrustStore | null {
-    if (defaultTimestampStore === undefined) {
-        try { defaultTimestampStore = buildTrustStore(DEFAULT_C2PA_TRUST_ANCHORS, DEFAULT_TRUST_CONFIG) } catch { defaultTimestampStore = null }
-    }
-    return defaultTimestampStore
-}
 
 /** Reads a manifest's BMFF hash assertion (v3 then v2), decoded. Exported for tests. */
 export function bmffHashAssertion (m: ParsedManifest): { label: string, exclusions: BmffExclusion[], alg?: string, hash?: Uint8Array, maps: MerkleMap[], malformed: boolean } | null {
@@ -96,23 +89,22 @@ export async function runVerification (reader: WebCryptoReader, settings: Settin
         } catch { trustStore = null }
     }
 
-    // CAWG identity trust: the WASM reference was switched to a fork (c2pa-rs
-    // "cawg-untrusted-differentiation", issue #2247) that reports a present-but-untrusted
-    // CAWG identity with the DIFFERENTIATED code `cawg.identity.untrusted` on the identity
-    // URL — instead of the generic `signingCredential.untrusted`. The state behavior is
-    // unchanged from the reference: a present, untrusted CAWG identity is GATING (caps the
-    // manifest at Valid, never Trusted). We mirror that in the CAWG block below.
-
-    // Timestamp trust uses the caller's anchors when supplied (trust-on, which may
-    // include intermediate TSA CAs), else the bundled C2PA roots (trust-off). This
-    // mirrors c2pa-rs honoring the RFC 3161 timestamp only for a trusted TSA.
-    const timestampStore = trustStore ?? getDefaultTimestampStore()
+    // Timestamp trust has its own anchors (c2pa-rs >= 0.92, `tsaTrust`), independent of
+    // the claim-signer list. Without them no TSA is trusted, as in c2pa-rs.
+    let timestampStore: TrustStore | null = null
+    const tsaAnchors = asText(settings?.tsaTrust?.trustAnchors) + '\n' + asText(settings?.tsaTrust?.userAnchors)
+    if (tsaAnchors.trim() !== '') {
+        try { timestampStore = buildTrustStore(tsaAnchors, DEFAULT_TRUST_CONFIG) } catch { timestampStore = null }
+    }
 
     const verifications: ManifestVerification[] = []
     for (const m of parsed.manifests) {
         verifications.push(await verifyManifestSignature(m, nowIso, {
             timestampStore,
-            requireTrustedTimestamp: m.label === parsed.activeLabel
+            // c2pa-rs >= 0.92 requires a trusted TSA for every v2 claim, ingredients included;
+            // an expiry the ingredient attested away at ingestion is dropped afterwards.
+            // v1 claims skip timestamp trust.
+            requireTrustedTimestamp: m.claimVersion !== 1 && settings?.verify?.verifyTimestampTrust !== false
         }))
     }
     reader.verifications = verifications
@@ -226,38 +218,40 @@ export async function runVerification (reader: WebCryptoReader, settings: Settin
         }
     }
 
-    // Trust evaluation (X.509 chain → anchor, or allow-listed end-entity). Only
-    // when trust verification is requested and trust resources are supplied.
-    let activeTrusted = false
-    const activeVerif = verifications.find(v => v.label === parsed.activeLabel)
-    if ((settings?.verify?.verifyTrust ?? false) && trustStore && activeVerif?.chain.length && activeVerif.sign1) {
-        try {
-            // Evaluate the signer chain at the SAME gated reference time used for
-            // expiry (a trusted-timestamp genTime, else now). Using the raw,
-            // unverified genTime here would let a forged timestamp validate an
-            // otherwise-expired chain link.
-            activeTrusted = (await evaluateTrust(activeVerif.chain, trustStore, activeVerif.refTime)).trusted
-        } catch { /* leave untrusted on any trust-eval error */ }
+    // Trust evaluation (X.509 chain → anchor, or allow-listed end-entity) for every
+    // signer, ingredients included (c2pa-rs checks ingredient trust under verifyTrust).
+    // Only when trust verification is requested and trust resources are supplied.
+    const trustedSigners = new Set<string>()
+    // Signers whose chain holds a CA certificate outside its validity (c2pa-rs #2480 / #2819).
+    const caOutsideValidity = new Set<string>()
+    if ((settings?.verify?.verifyTrust ?? false) && trustStore) {
+        for (const v of verifications) {
+            if (!v.chain.length || !v.sign1) continue
+            try {
+                // Evaluate the signer chain at the SAME gated reference time used for
+                // expiry (a trusted-timestamp genTime, else now). Using the raw,
+                // unverified genTime here would let a forged timestamp validate an
+                // otherwise-expired chain link.
+                const trust = await evaluateTrust(v.chain, trustStore, v.refTime)
+                if (trust.trusted) trustedSigners.add(v.label)
+                if (trust.reason === 'expired-in-chain') caOutsideValidity.add(v.label)
+            } catch { /* leave untrusted on any trust-eval error */ }
+        }
     }
+    const activeVerif = verifications.find(v => v.label === parsed.activeLabel)
+    const activeTrusted = activeVerif !== undefined && trustedSigners.has(activeVerif.label)
 
-    // CAWG identity trust — mirrors the fixed WASM fork (c2pa-rs
-    // "cawg-untrusted-differentiation", issue #2247, commit "use caller's Context settings
-    // for X.509 identity trust"). A present `cawg.x509.cose` identity is trust-evaluated
-    // against the caller's `settings.cawgTrust` (its own anchors/config/allow-list),
-    // INDEPENDENTLY of the claim signer, and reported on the identity URL with CAWG codes
-    // (never `signingCredential.*`):
-    //   • trusted   → `cawg.identity.trusted` (SUCCESS; NON-GATING — allows Trusted).
-    //   • untrusted → `cawg.identity.untrusted` (FAILURE; GATES → caps state at Valid).
-    // Success codes live in validation_results (v2); the flat validation_status carries
-    // only the untrusted failure (as signingCredential.trusted is likewise v2-only). So a
-    // trusted identity emits nothing here and does not gate; an untrusted one does both.
+    // CAWG identity trust (CAWG Identity 1.3 X.509 codes, c2pa-rs >= 0.91). A present
+    // `cawg.x509.cose` identity is trust-evaluated against `settings.cawgTrust`,
+    // independently of the claim signer, and reported on the identity URL:
+    //   • trusted   → `cawg.x509.credential.trusted` (success, v2 only; allows Trusted).
+    //   • untrusted → `cawg.x509.credential.untrusted` (failure; caps the state at Valid).
     // Validate the CAWG identity assertion (CAWG Identity §7–§8): the identity COSE
     // signature over its signer_payload, the referenced_assertions binding, and
     // sig_type/CBOR diagnostics. All non-gating for validation_state. A
     // signature-invalid X.509 identity has its reported signature_info withheld
-    // (below, via mapOptions). Trust is evaluated only after a valid signature —
-    // matching the fork, which withholds the trusted/untrusted verdict on a
-    // signature failure.
+    // (below, via mapOptions). Trust is evaluated only after a valid signature;
+    // a signature failure gets no trusted/untrusted verdict.
     const cawgWithhold = new Set<string>()
     const cawgCodes: string[] = []
     const cawgPresent = new Set<string>()
@@ -270,7 +264,7 @@ export async function runVerification (reader: WebCryptoReader, settings: Settin
         if (idv.signatureValid === false && idv.sigType === 'cawg.x509.cose') cawgWithhold.add(m.label)
         if (m.label !== parsed.activeLabel) continue
         cawgCodes.push(...idv.codes)
-        // Trust gating (fork parity): only when trust is requested, the identity is
+        // Trust gating: only when trust is requested, the identity is
         // an X.509 identity with a valid signature, and it is not on the caller's
         // cawgTrust list. A signature-invalid identity emits no trusted/untrusted.
         if ((settings?.verify?.verifyTrust ?? false) && idv.sigType === 'cawg.x509.cose' && idv.signatureValid === true) {
@@ -317,19 +311,25 @@ export async function runVerification (reader: WebCryptoReader, settings: Settin
 
     // Assemble validation status + state.
     const validationStatus: ValidationStatus[] = []
+    // Gating failures stay tracked per status, so one dropped as already attested by an
+    // ingredient (see dropAttestedIngredientStatuses) no longer gates the state.
+    const gating = new Set<ValidationStatus>()
+    const fail = (st: ValidationStatus): void => { validationStatus.push(st); gating.add(st) }
     let hardFail = false
 
     for (const v of verifications) {
         if (!v.cert) continue
         if (v.signatureValid === false) {
-            validationStatus.push(status('claimSignature.mismatch', v.label))
-            hardFail = true
+            fail(status('claimSignature.mismatch', v.label))
         }
         // c2pa-rs emits signingCredential.expired for any validity failure — both
         // expired and not-yet-valid (is_valid_at); there is no separate code.
         if (v.expired || v.notYetValid) {
-            validationStatus.push(status('signingCredential.expired', v.label))
-            hardFail = true
+            fail(status('signingCredential.expired', v.label))
+        }
+        // Every CA certificate up to the anchor must be valid at the reference time.
+        if (caOutsideValidity.has(v.label)) {
+            fail(status('claimSignature.outsideValidity', v.label))
         }
     }
 
@@ -338,8 +338,7 @@ export async function runVerification (reader: WebCryptoReader, settings: Settin
     // signing certificate (no positive signature result) is a hard failure, not a
     // silent pass.
     if (active && !activeVerif?.cert) {
-        validationStatus.push(status('claimSignature.missing', active.label))
-        hardFail = true
+        fail(status('claimSignature.missing', active.label))
     }
 
     // C2PA end-entity certificate-profile enforcement (§14.5.1.1): a crypto-valid but
@@ -347,14 +346,12 @@ export async function runVerification (reader: WebCryptoReader, settings: Settin
     // independent of trust. Scoped to the active manifest (c2pa-rs runs it on the
     // verified leaf); every conformant fixture signer passes (recon-gated).
     if (active && activeVerif?.cert && !activeVerif.profileValid) {
-        validationStatus.push(status('signingCredential.invalid', active.label))
-        hardFail = true
+        fail(status('signingCredential.invalid', active.label))
     }
 
     // Stapled-OCSP revocation of the active signer (§15.9.1) → reject.
     if (ocspRevoked && active) {
-        validationStatus.push(status('signingCredential.ocsp.revoked', active.label))
-        hardFail = true
+        fail(status('signingCredential.ocsp.revoked', active.label))
     }
 
     if (hashChecked && !hashValid) {
@@ -374,8 +371,7 @@ export async function runVerification (reader: WebCryptoReader, settings: Settin
     for (const m of parsed.manifests) {
         const issues = await validateAssertions(m, parsed.buffer)
         for (const issue of issues) {
-            validationStatus.push(status(issue.code, m.label, `c2pa.assertions/${issue.label}`))
-            hardFail = true
+            fail(status(issue.code, m.label, `c2pa.assertions/${issue.label}`))
         }
     }
 
@@ -393,36 +389,34 @@ export async function runVerification (reader: WebCryptoReader, settings: Settin
         structuralIssues.push(...await ingredientManifestIssues(m, parsed, redactedUris))
         // §15.11.3.3.1 (STATE-3): a redacted assertion still present must be zeroed.
         structuralIssues.push(...redactionIssues(m, parsed))
+        // Actions and ingredient assertion rules (c2pa-rs verify_actions / ingredient_checks).
+        structuralIssues.push(...actionIssues(m, parsed))
+        structuralIssues.push(...ingredientAssertionIssues(m))
     }
     for (const issue of structuralIssues) {
-        validationStatus.push(status(issue.code, issue.manifestLabel, issue.suffix))
-        hardFail = true
+        fail(issue.url !== undefined
+            ? { code: issue.code, url: issue.url, explanation: issue.code }
+            : status(issue.code, issue.manifestLabel, issue.suffix))
     }
 
     // Untrusted signer → informational status (not a hard failure). c2pa-rs reports
     // this per signer relative to the requested trust policy (§14 flat-array
     // parity):
     //   • trust OFF (no trust list) → every manifest's signer is untrusted, and a
-    //     present CAWG identity is likewise `signingCredential.untrusted` on its URL
-    //     (stock, non-differentiated).
-    //   • trust ON → only the active signer's trust is evaluated here; it is untrusted
-    //     when it does not anchor / isn't allow-listed. (A present untrusted CAWG
-    //     identity is reported below with the differentiated `cawg.identity.untrusted`.)
+    //     present CAWG identity is `cawg.x509.credential.untrusted` on its URL.
+    //   • trust ON → every signer that does not anchor / isn't allow-listed is
+    //     untrusted. (A present untrusted CAWG identity is reported below.)
+    // Ingredient findings the ingredient already recorded are dropped at the end.
     const trustVerified = settings?.verify?.verifyTrust ?? false
-    if (!trustVerified) {
-        for (const v of verifications) {
-            if (v.cert) validationStatus.push(status('signingCredential.untrusted', v.label))
-        }
-        if (active && cawgPresent.has(active.label)) {
-            validationStatus.push(status('signingCredential.untrusted', active.label, 'c2pa.assertions/cawg.identity'))
-        }
-    } else if (!activeTrusted && active) {
-        validationStatus.push(status('signingCredential.untrusted', active.label))
+    for (const v of verifications) {
+        if (v.cert && !trustedSigners.has(v.label)) validationStatus.push(status('signingCredential.untrusted', v.label))
     }
-    // A present, untrusted CAWG identity is reported with the differentiated CAWG code on
-    // the identity URL (not `signingCredential.*`) and gates the state below (fork parity).
+    if (!trustVerified && active && cawgPresent.has(active.label)) {
+        validationStatus.push(status('cawg.x509.credential.untrusted', active.label, 'c2pa.assertions/cawg.identity'))
+    }
+    // A present, untrusted CAWG identity gates the state below.
     if (cawgIdentityUntrusted && active) {
-        validationStatus.push(status('cawg.identity.untrusted', active.label, 'c2pa.assertions/cawg.identity'))
+        validationStatus.push(status('cawg.x509.credential.untrusted', active.label, 'c2pa.assertions/cawg.identity'))
     }
     // CAWG identity binding / diagnostic failures (CAWG Identity §7) — reported on the
     // identity URL, non-gating (they do not set hardFail). No-op for clean fixtures.
@@ -430,18 +424,21 @@ export async function runVerification (reader: WebCryptoReader, settings: Settin
         if (active) validationStatus.push(status(code, active.label, 'c2pa.assertions/cawg.identity'))
     }
 
+    const reported = dropAttestedIngredientStatuses(validationStatus, parsed)
+
     // Trusted requires the claim signer trusted AND no untrusted CAWG identity present
-    // (a present untrusted identity caps the state at Valid — fork reference behavior). An
-    // untrusted credential is not a hard fail, so it lands at Valid.
+    // (a present untrusted identity caps the state at Valid). An untrusted credential is
+    // not a hard fail, so it lands at Valid.
     //
-    // LOAD-BEARING INVARIANT (STATE-4): the verdict is "Invalid iff some check set
-    // hardFail" — i.e. Valid is derived from the ABSENCE of failure, not the presence of
+    // LOAD-BEARING INVARIANT (STATE-4): the verdict is "Invalid iff some gating failure
+    // remains" — i.e. Valid is derived from the ABSENCE of failure, not the presence of
     // positive success codes. Every new integrity/soundness failure code added above MUST
-    // set `hardFail = true` (the only deliberately non-gating codes are the CAWG
-    // binding/diagnostic codes and `signingCredential.untrusted`/`cawg.identity.untrusted`,
-    // which gate trust, not validity). A computed-but-not-gated failure would silently
-    // default to Valid. When adding a check, wire hardFail; do not rely on reporting alone.
+    // go through `fail()` (or set `hardFail`); the only deliberately non-gating codes are the
+    // CAWG binding/diagnostic codes and `signingCredential.untrusted`/`cawg.x509.credential.untrusted`,
+    // which gate trust, not validity. A computed-but-not-gated failure would silently
+    // default to Valid. When adding a check, wire fail(); do not rely on reporting alone.
+    hardFail ||= reported.some(st => gating.has(st))
     const validationState: ValidationState = hardFail ? 'Invalid' : ((activeTrusted && !cawgIdentityUntrusted) ? 'Trusted' : 'Valid')
 
-    reader.setMapOptions({ signatureInfos, validationStatus, validationState, cawgWithholdSignatureInfo: cawgWithhold })
+    reader.setMapOptions({ signatureInfos, validationStatus: reported, validationState, cawgWithholdSignatureInfo: cawgWithhold })
 }

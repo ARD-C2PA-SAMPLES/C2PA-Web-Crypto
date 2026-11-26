@@ -149,7 +149,8 @@ function equal (a: Uint8Array, b: Uint8Array): boolean {
  * checks it against `map.hashes`. Mirrors c2pa-rs `check_merkle_tree`.
  */
 export async function checkMerkleTree (digest: string, map: MerkleMap, leaf: Uint8Array, location: number, proof: Uint8Array[]): Promise<boolean> {
-    if (location >= map.count) return false
+    // An attacker-controlled leaf index must be an in-range integer (c2pa-rs #2445).
+    if (!Number.isSafeInteger(location) || location < 0 || !Number.isSafeInteger(map.count) || location >= map.count) return false
     let index = location
     let hash = leaf
     let proofIndex = 0

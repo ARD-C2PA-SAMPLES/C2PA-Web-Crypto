@@ -8,7 +8,7 @@ import { verifyCertSignedBy } from '../../src/x509/trust'
 import { parseCertificate } from '../../src/x509/parseCert'
 import { validateTimestamp } from '../../src/x509/verifyTimestamp'
 import { parseGeneralizedTime } from '../../src/x509/parseTimestamp'
-import { readC2paBox, C2PA_UUID } from '../../src/bmff/c2paBox'
+import { readC2paBox, C2PA_UUID, C2paBoxError } from '../../src/bmff/c2paBox'
 import { createC2pa } from '../../src/createC2pa'
 import { decode } from '../../src/cbor/decode'
 import { parseJumbf } from '../../src/jumbf/parseJumbf'
@@ -139,8 +139,45 @@ test('G: a C2PA box with an unterminated purpose string does not blow the stack'
     new DataView(box.buffer).setUint32(0, size, false)
     box.set([0x75, 0x75, 0x69, 0x64], 4)
     box.set(body, 8)
-    const r = await c2pa.reader.fromBlob('video/mp4', new Blob([box]))
-    assert.equal(r, null)
+    // An unrecognized purpose leaves the C2PA box without a manifest: rejected, not "unsigned".
+    await assert.rejects(c2pa.reader.fromBlob('video/mp4', new Blob([box])), C2paBoxError)
+})
+
+// ── G2. C2PA box layout rules (c2pa-rs read_c2pa, #2606 / #2471) ─────────────────────
+function c2paUuidBox (purpose: string, payload: Uint8Array = new Uint8Array(0)): Uint8Array {
+    const p = new TextEncoder().encode(purpose)
+    const isStore = purpose === 'manifest' || purpose === 'original' || purpose === 'update'
+    const body = new Uint8Array(16 + 4 + p.length + 1 + (isStore ? 8 : 0) + payload.length)
+    body.set(C2PA_UUID, 0)
+    body.set(p, 20)
+    body.set(payload, body.length - payload.length)
+    const box = new Uint8Array(8 + body.length)
+    new DataView(box.buffer).setUint32(0, box.length, false)
+    box.set([0x75, 0x75, 0x69, 0x64], 4)
+    box.set(body, 8)
+    return box
+}
+const concat = (...parts: Uint8Array[]): Uint8Array => {
+    const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0))
+    let off = 0
+    for (const p of parts) { out.set(p, off); off += p.length }
+    return out
+}
+
+test('G2: C2PA box layouts that resolve to no single manifest store are rejected', async () => {
+    const c2pa = await createC2pa()
+    const read = (bytes: Uint8Array): Promise<unknown> => c2pa.reader.fromBlob('video/mp4', new Blob([bytes]))
+    const cases: Array<[string, Uint8Array, RegExp]> = [
+        ['manifest retagged to merkle', c2paUuidBox('merkle'), /without a readable manifest/],
+        ['update without original', c2paUuidBox('update'), /update manifest without original/],
+        ['original without update', c2paUuidBox('original'), /original manifest without update/],
+        ['two manifest stores', concat(c2paUuidBox('manifest'), c2paUuidBox('manifest')), /too many manifest stores/]
+    ]
+    for (const [name, bytes, message] of cases) {
+        await assert.rejects(read(bytes), (e: unknown) => e instanceof C2paBoxError && message.test(e.message), name)
+    }
+    // No C2PA box at all is a plain unsigned asset.
+    assert.equal(await read(new Uint8Array([0, 0, 0, 8, 0x66, 0x72, 0x65, 0x65])), null)
 })
 
 // ── H. Parser recursion is bounded (controlled throw, not a stack overflow) ────────

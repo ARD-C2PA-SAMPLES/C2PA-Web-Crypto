@@ -136,6 +136,11 @@ test('E: a redacted c2pa.actions → assertion.action.redacted', async () => {
     assert.deepEqual(await validateAssertions(m, NO_BUF), [{ code: 'assertion.action.redacted', label: 'c2pa.actions' }])
 })
 
+test('E: a redacted hard binding → assertion.hardBinding.redacted (C2PA 2.3+)', async () => {
+    const m = mkManifest({ redactedAssertions: ['self#jumbf=/c2pa/urn:c2pa:OTHER/c2pa.assertions/c2pa.hash.bmff.v3'] }, [])
+    assert.deepEqual(await validateAssertions(m, NO_BUF), [{ code: 'assertion.hardBinding.redacted', label: 'c2pa.hash.bmff.v3' }])
+})
+
 test('PARSE-1: a claim ref to a duplicated assertion label → unresolved (hashedURI.mismatch)', async () => {
     // Two store boxes share the label the claim references once. §8.4: the reference
     // is ambiguous → unresolved. Pre-fix, validateAssertions hashed the first box

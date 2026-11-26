@@ -35,17 +35,17 @@ async function capture (spec, trust) {
 
 async function run () {
   while (!window.__oracleReady) await new Promise(r => setTimeout(r, 50))
-  const trustOn = new URLSearchParams(location.search).get('trust') === '1'
-  const fileName = trustOn ? 'oracle-trust.json' : 'oracle.json'
-  if (trustOn) {
-    // load the trust lists and init the trust-enabled SDK
-    const [anchors, allowed, cfg] = await Promise.all([
-      (await fetch('../fixtures/trust/anchors.pem')).text(),
-      (await fetch('../fixtures/trust/allowed.sha256.txt')).text(),
-      (await fetch('../fixtures/trust/store.cfg')).text()
-    ])
-    window.__initTrust(anchors, allowed, cfg)
-  }
+  const params = new URLSearchParams(location.search)
+  const trustOn = params.get('trust') === '1'
+  const cawgOn = trustOn && params.get('cawg') === '1'
+  const fileName = cawgOn ? 'oracle-trust-cawg.json' : trustOn ? 'oracle-trust.json' : 'oracle.json'
+  const [anchors, allowed, cfg] = await Promise.all([
+    (await fetch('../fixtures/trust/anchors.pem')).text(),
+    (await fetch('../fixtures/trust/allowed.sha256.txt')).text(),
+    (await fetch('../fixtures/trust/store.cfg')).text()
+  ])
+  window.__initTsa(anchors)
+  if (trustOn) window.__initTrust(anchors, allowed, cfg, cawgOn)
   const streams = await (await fetch('../fixtures/streams.json')).json()
   const summary = {}
   for (const [name, spec] of Object.entries(streams)) {

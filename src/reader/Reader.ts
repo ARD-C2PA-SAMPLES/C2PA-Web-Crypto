@@ -8,7 +8,7 @@
  */
 
 import type { Manifest, ManifestStore } from '../types'
-import { readC2paBox } from '../bmff/c2paBox'
+import { readManifestBox } from '../bmff/c2paBox'
 import { parseJumbf } from '../jumbf/parseJumbf'
 import { parseManifestStore, type ParsedStore } from '../model/parseManifestStore'
 import { toManifestStore, type MapOptions } from '../map/toManifestStore'
@@ -45,11 +45,13 @@ export class WebCryptoReader implements Reader {
         this.#input = input
     }
 
-    /** Parses the manifest store from the input, or returns null when no C2PA box is present. */
+    /**
+     * Parses the manifest store from the input, or returns null when no C2PA box is present.
+     * Throws `C2paBoxError` when C2PA boxes are present but yield no single manifest store.
+     */
     static create (input: ReaderInput): WebCryptoReader | null {
-        const box = readC2paBox(input.init)
-        // manifest / original / update all carry a JUMBF manifest store; merkle does not.
-        if (!box || box.purpose === 'merkle') return null
+        const box = readManifestBox(input.init)
+        if (!box) return null
         const root = parseJumbf(box.jumbf)
         if (!root || root.type !== 'c2pa') return null
         const parsed = parseManifestStore(root, box.jumbf)

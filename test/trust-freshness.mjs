@@ -1,18 +1,14 @@
 // Trust-list drift guard (opt-in, network) — NOT part of the hermetic `npm test`.
 //
 // Our parity suite validates trust against the pinned local fixtures in
-// test/fixtures/trust/* (and the bundled roots in src/x509/c2paTrustAnchors.ts are
-// the self-signed subset of those). Production (the c2pa-hls-bridge default path)
-// fetches the live C2PA trust list from verify.contentauthenticity.org/trust/*.
+// test/fixtures/trust/*: the frozen interim list served by verify.contentauthenticity.org/trust/*,
+// which the WASM oracle was captured with.
 //
 // This check fetches that live list and asserts it still matches our pinned fixtures.
-// - identical  → production trust == what the parity suite validates; nothing to do.
-// - drift      → exit 1. Deliberately re-capture test/fixtures/trust/*, regenerate the
-//                bundled roots (`npm run gen:roots`), and re-run
+// - identical  → the pinned interim list is still what the verifier serves; nothing to do.
+// - drift      → exit 1. Deliberately re-capture test/fixtures/trust/* and re-run
 //                the WASM oracle harness so the fixtures/oracles reflect the new list.
 // - offline    → exit 0 with a notice (don't fail CI when there's no network).
-//
-// The host MUST match c2pa-hls-bridge/src/C2paBridge.ts::loadTrustResource.
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 
@@ -42,7 +38,7 @@ for (const f of FILES) {
 }
 
 if (drift) {
-    console.log(`\n${drift} trust resource(s) drifted from the live C2PA list. Re-capture fixtures, regenerate bundled roots, and re-run the oracle harness.`)
+    console.log(`\n${drift} trust resource(s) drifted from the live interim list. Re-capture fixtures and re-run the oracle harness.`)
     process.exit(1)
 }
-console.log('\nTrust list is current — parity fixtures match the live C2PA trust store.')
+console.log('\nTrust list is current — parity fixtures match the live interim trust store.')

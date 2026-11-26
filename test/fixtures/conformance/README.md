@@ -32,8 +32,7 @@ The PR #29 `samples.json` catalog (schema: `conformant`, `manipulated`,
 `expectedFailureCodes`) is the authoritative expected-outcome source.
 
 \* `audio-good` is reported `Invalid` in our **trust-off** model (expired signer cert +
-TSA not chaining to a bundled self-signed C2PA root → genTime not honored → checked vs
-now); the conformance "Valid" assumes timestamp-honoring validation. The test asserts
+no `tsaTrust` configured → genTime not honored → checked vs now); the conformance "Valid" assumes timestamp-honoring validation. The test asserts
 only that the m4a parses and the signer is extracted, not the state. See
 `../KNOWN-DELTAS.md`.
 

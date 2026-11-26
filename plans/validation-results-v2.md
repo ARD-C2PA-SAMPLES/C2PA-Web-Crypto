@@ -1,23 +1,22 @@
-# v2 `validation_results` success codes + trust-on flat parity (§14)
+# v2 `validation_results` success codes (§14)
 
 **Status:** optional / cosmetic. Does **not** change `validation_state`; the bridge/player does not
-consume the status arrays. **Trust-off flat `validation_status[]` parity is done** (exact
-`{code,url}` multiset for 10/11 streams, `test/unit/status-codes.test.ts`, with real_v1's documented
-3-code delta). This file covers only the two remaining, non-consumed surfaces.
+consume the status arrays. **Flat `validation_status[]` parity is done** (exact `{code,url}`
+multiset for all 11 streams in trust-off, trust-on and trust + CAWG trust,
+`test/unit/status-codes.test.ts`, `test/unit/trust.test.ts`). This file covers only the remaining,
+non-consumed surface.
 
 ## What's left
 
-1. **v2 `validation_results` — success/informational codes.** We never populate
-   `store.validation_results`. c2pa-rs (and the fork) put SUCCESS codes there (the flat array holds
-   only failures): `claimSignature.validated`, `claimSignature.insideValidity`,
-   `assertion.hashedURI.match` / `assertion.bmffHash.match` (per validated assertion),
-   `signingCredential.trusted`, `signingCredential.ocsp.notRevoked`, `timeStamp.validated` /
-   `.trusted`, and the CAWG successes `cawg.identity.well-formed` / `cawg.identity.trusted` /
-   `cawg.ica.credential_valid` (see [`cawg-ica-signature.md`](cawg-ica-signature.md)). Shape:
-   `{ activeManifest: { success[], informational[], failure[] }, ingredientDeltas: [...] }`.
-2. **Full trust-on flat-array parity.** Under trust-on, per-manifest untrusted / expired emission
-   is only partially aligned (a few pre-existing EXTRA codes vs `oracle-trust.json`, e.g. on
-   ingredient signers). Only relevant if exact trust-on flat parity is wanted.
+**v2 `validation_results` — success/informational codes.** We never populate
+`store.validation_results`. c2pa-rs puts SUCCESS and informational codes there (the flat array
+holds only failures): `claimSignature.validated`, `claimSignature.insideValidity`,
+`assertion.hashedURI.match` / `assertion.bmffHash.match` (per validated assertion),
+`signingCredential.trusted`, `signingCredential.ocsp.skipped`, `timeStamp.validated` / `.trusted`,
+`ingredient.manifest.validated`, the CAWG successes `cawg.x509.credential.trusted` /
+`cawg.x509.signature.validated` / `cawg.ica.credential_valid` (see
+[`cawg-ica-signature.md`](cawg-ica-signature.md)), plus `specVersion` (`2.4.0`). Shape:
+`{ activeManifest: { success[], informational[], failure[] }, ingredientDeltas: [...], specVersion }`.
 
 ## Notes for implementing
 
@@ -26,18 +25,19 @@ consume the status arrays. **Trust-off flat `validation_status[]` parity is done
   OCSP outcome). `assertion.hashedURI.match` needs a per-assertion success emit (the verification
   already happens in `validateAssertions`).
 - `MapOptions` (`src/map/toManifestStore.ts`) already has a `validationResults` slot; wire it.
-- **Exact v2 codes need a fork-oracle capture.** The committed `oracle-trust.json` was captured
-  *without* `cawg_trust`. To get the fork's exact v2 code-set (esp. the CAWG successes), capture the
-  fork build (`scratch/c2pa-web-fork`) *with* `cawg_trust`: extend `test/oracle/entry.js`
-  `__initTrust` to pass `settings.cawg_trust`, drive `index.html?trust=1` into a **separate** file
-  (do not overwrite `oracle-trust.json`).
+- The committed oracles carry the reference v2 arrays: `oracle.json` holds the full
+  `manifestStore.validation_results`; the trust captures keep only the flat list, so extend
+  `trustResult` in `test/oracle/entry.js` and re-capture all three modes together if trust-on v2
+  codes are wanted.
+- `ingredientDeltas` groups statuses by the ingredient assertion they were found under
+  (c2pa-rs `add_status` by `ingredient_uri`); that tracking does not exist yet.
 - Match the `ValidationStatus` wire shape `{code, url, explanation?}` (`success`/`kind`/
   `ingredient_uri` are not serialized).
 
 ## References
 
 - Spec `specs/c2pa-2.4.txt`: §14 (state-relevant successes 2307/2309), the status-code table.
-- c2pa-rs: `sdk/src/validation_results.rs` (v2 shape + `pub const` code names),
+- c2pa-rs: `sdk/src/validation_results.rs` (v2 shape, `from_store`, `pub const` code names),
   `sdk/src/validation_status.rs` (flat wire shape).
 - Our code: `src/verify/verify.ts::runVerification`, `src/map/toManifestStore.ts`
   (`MapOptions.validationResults`), `test/unit/status-codes.test.ts` (extend to compare v2).
@@ -45,6 +45,6 @@ consume the status arrays. **Trust-off flat `validation_status[]` parity is done
 ## Acceptance
 
 `npm test` stays green (`validation_state` + full-manifest parity unchanged). Add a v2 parity test
-comparing our `validation_results` to a fork oracle as a normalized code multiset. Re-verify the
+comparing our `validation_results` to the oracle as a normalized code multiset. Re-verify the
 bridge smoke test. Commit `feat: v2 validation_results code emission`, no `Co-Authored-By`; update
 `STATUS.md` / `KNOWN-DELTAS.md`.

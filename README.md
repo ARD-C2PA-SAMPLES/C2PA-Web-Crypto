@@ -3,8 +3,10 @@
 A dependency-free, **WebCrypto-based C2PA reader/verifier** for fragmented BMFF (HLS/DASH) and
 standalone BMFF assets — no WASM, no worker, verification runs in-thread on the Web Crypto API.
 
-> ⚠️ **Work in progress.** The verification surface is extensively tested (see below) but the
-> library has not yet been published or hardened for general use. APIs and behavior may change.
+> ⚠️ **Early release.** The verification surface is extensively tested (see below) but is not yet
+> hardened for general use, and APIs and behavior may change. Remaining differences vs the reference
+> implementation are tracked in [`test/fixtures/KNOWN-DELTAS.md`](test/fixtures/KNOWN-DELTAS.md);
+> they are fail-closed (we reject what the reference accepts, not the reverse).
 
 ## Purpose & scope
 
@@ -37,8 +39,14 @@ official tooling. The WASM implementation remains the path for anything outside 
   `referenced_assertions` binding and `pad1`/`pad2` zero-fill).
 - Stapled OCSP revocation (§15.9.1).
 
-It is also hardened against malformed input: `fromBlob`/`fromBlobFragment` never throw — adversarial,
-truncated, or corrupt assets degrade to an `Invalid` result or a `null` reader.
+It is also hardened against malformed input: adversarial, truncated, or corrupt assets degrade to an
+`Invalid` result or a `null` reader. `fromBlob`/`fromBlobFragment` throw only a `C2paBoxError`, for
+C2PA boxes that resolve to no single manifest store (a retagged or duplicated manifest box), which
+the WASM reader rejects as well, so tampering never reads as an unsigned asset.
+
+The reference is `@contentauth/c2pa-web` **0.17.2 (c2pa-rs 0.92.2)**: the `manifests` map and the
+flat `validation_status` match it for every fixture stream, including the CAWG Identity 1.3 codes
+(`cawg.x509.credential.untrusted`) and the C2PA 2.4 actions and ingredient rules.
 
 ### Known limitations & not-in-scope for the preview
 
@@ -51,17 +59,16 @@ guarantee the following; each is documented with rationale in `STATUS.md` / `tes
   (issuer-key resolution deferred). The `cawg.x509.cose` form is verified.
 - **v2 `validation_results` success/informational codes** — not populated (the flat
   `validation_status` failure list is; the arrays are not consumed by the bridge/player).
-- **Assertion-specific & manifest-type semantic validation** — the per-assertion-type validators
-  (actions/ingredient cross-checks, cloud-data, session-keys, time-stamp/cert-status assertion
-  fallbacks, …), update-manifest-as-active content binding, the redaction claim-signature-hash
-  method, and multiple/compressed manifest-store handling are not implemented. Byte-level tampering
-  of any assertion is still caught by the hashed-URI / hard-binding checks.
+- **Assertion-specific & manifest-type semantic validation** — the actions and ingredient assertion
+  rules are implemented; cloud-data, session-keys, time-stamp/cert-status assertion fallbacks, the
+  redaction claim-signature-hash method, composed `original` + `update` boxes, and compressed
+  manifest stores are not. Byte-level tampering of any assertion is still caught by the hashed-URI /
+  hard-binding checks.
 - **Scope of BMFF hashing** — fragmented Merkle (`c2pa.hash.bmff.v2/v3`) and standalone whole-file
   BMFF; monolithic Merkle (§15.12.2.1) and multi-asset (§18.9) are not. Non-BMFF hard bindings
   (`c2pa.hash.data`/`boxes`/`collection.data`) as the *active* binding are reported non-matching.
-- **Documented spec-parity calls** — TSA PKCS#1-v1.5 acceptance, SHA-1 messageImprint reject,
-  `c2pa.hash.collection.data` in the hard-binding set, `exact:false` BMFF-flag matching. See
-  `KNOWN-DELTAS.md`.
+- **Documented spec-parity calls** — TSA PKCS#1-v1.5 acceptance, `c2pa.hash.collection.data` in the
+  hard-binding set, `exact:false` BMFF-flag matching. See `KNOWN-DELTAS.md`.
 
 Current state, deliberate spec deviations, and remaining work are tracked in the repository:
 `STATUS.md`, `test/fixtures/KNOWN-DELTAS.md`, and `plans/` (not shipped in the npm package).
@@ -87,10 +94,17 @@ Trust verification (chain-to-anchor + allow-list, and CAWG identity trust) is op
 ```ts
 const c2pa = await createC2pa({ settings: {
   trust:     { trustAnchors, trustConfig, allowedList },      // C2PA signer trust list
+  tsaTrust:  { trustAnchors },                                // timestamp (TSA) anchors
   cawgTrust: { trustAnchors, trustConfig, allowedList },      // CAWG identity trust list
   verify:    { verifyTrust: true }
 }})
 ```
+
+Timestamps are honored only from a TSA that chains to `tsaTrust`. The library ships no anchors:
+without `trust` / `tsaTrust` nothing is trusted, exactly like `@contentauth/c2pa-web` ≥ 0.17, so pass
+the same settings to both engines for identical results. The C2PA specification (§14.4) expects the
+official C2PA Trust List and C2PA TSA Trust List to be included. The built-in C2PA EKU set always
+applies; a `trustConfig` adds to it.
 
 ## Specifications
 
@@ -122,13 +136,14 @@ the references stay valid without an external checkout. See [`specs/README.md`](
 
 - **[contentauth/c2pa-rs](https://github.com/contentauth/c2pa-rs)** — the authoritative Rust
   implementation; our BMFF/Merkle hashing and validation logic are cross-checked against it.
-  The CAWG untrusted-differentiation behavior we mirror is
-  [issue #2247](https://github.com/contentauth/c2pa-rs/issues/2247).
+  The CAWG X.509 identity codes follow [PR #2516](https://github.com/contentauth/c2pa-rs/pull/2516)
+  (CAWG Identity 1.3).
 - **[contentauth/c2pa-js](https://github.com/contentauth/c2pa-js)** — `@contentauth/c2pa-web`
   (the WASM reader this library replaces) and `@contentauth/c2pa-types` (the `ManifestStore` types).
-- **C2PA trust list** — the default timestamp-trust anchors are the self-signed roots of the
-  official list: [contentcredentials.org/trust](https://contentcredentials.org/trust/anchors.pem)
-  (regenerate the bundled subset with `npm run gen:roots`).
+- **Trust lists** — the library ships none. The official C2PA Trust List and C2PA TSA Trust List
+  live in [c2pa-org/conformance-public](https://github.com/c2pa-org/conformance-public/tree/main/trust-list);
+  the test fixtures pin the frozen interim list from `verify.contentauthenticity.org/trust/`
+  (`test/fixtures/trust/`), which the oracle was captured with.
 
 ## Test assets
 
@@ -151,7 +166,6 @@ were captured from ephemeral URLs that no longer resolve). See `test/fixtures/RE
 npm test                    # the hermetic parity + regression suite (source of truth)
 npm run typecheck
 npm run build               # emit dist/ (consumed by the bridge)
-npm run gen:roots           # regenerate src/x509/c2paTrustAnchors.ts from the trust list
 npm run test:trust-freshness  # opt-in, network: assert the pinned trust list still matches upstream
 ```
 

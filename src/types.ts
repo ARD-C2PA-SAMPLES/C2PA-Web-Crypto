@@ -32,6 +32,10 @@ export interface StatusCodes {
 export interface ValidationResults {
     activeManifest?: StatusCodes | null
     ingredientDeltas?: unknown[] | null
+    /** C2PA specification version the validator implements (c2pa-types 0.8.0). */
+    specVersion?: string | null
+    trustListUri?: string | null
+    timestampTrustListUri?: string | null
     [k: string]: unknown
 }
 
@@ -48,6 +52,7 @@ export interface ClaimGeneratorInfo {
     version?: string | null
     icon?: unknown
     operating_system?: string | null
+    specVersion?: string | null
     [k: string]: unknown
 }
 
@@ -83,6 +88,8 @@ export interface Ingredient {
     manifest_data?: ResourceRef | null
     label?: string | null
     description?: string | null
+    digital_source_type?: string | null
+    is_created?: boolean | null
     [k: string]: unknown
 }
 

@@ -9,6 +9,7 @@
 
 import { WebCryptoReader, type Reader } from './reader/Reader'
 import { runVerification } from './verify/verify'
+import { C2paBoxError } from './bmff/c2paBox'
 
 /** Configuration accepted for API compatibility. `wasmSrc` is ignored (no WASM). */
 export interface Config {
@@ -19,12 +20,16 @@ export interface Config {
 /** Verification/trust settings, structurally compatible with c2pa-web's `Settings`. */
 export interface Settings {
     trust?: TrustSettings
+    /** TSA anchors for RFC 3161 timestamps; without them no timestamp is trusted. */
+    tsaTrust?: TsaTrustSettings
     cawgTrust?: TrustSettings
     /**
-     * `verifyTrust` gates chain-to-anchor / allow-list trust evaluation. `verifyAfterReading`
-     * is accepted for c2pa-web API compatibility but ignored — this reader always verifies.
+     * `verifyTrust` gates chain-to-anchor / allow-list trust evaluation.
+     * `verifyTimestampTrust: false` honors a validating timestamp from an untrusted TSA.
+     * Other c2pa-utilities `VerifySettings` (`verifyAfterReading`, `ocspFetch`,
+     * `remoteManifestFetch`, …) are accepted for API compatibility but ignored.
      */
-    verify?: { verifyTrust?: boolean, verifyAfterReading?: boolean }
+    verify?: { verifyTrust?: boolean, verifyTimestampTrust?: boolean, verifyAfterReading?: boolean, [k: string]: unknown }
     [k: string]: unknown
 }
 
@@ -34,6 +39,13 @@ export interface TrustSettings {
     userAnchors?: string | string[]
     trustConfig?: string | string[]
     allowedList?: string | string[]
+    [k: string]: unknown
+}
+
+/** Structurally compatible with c2pa-utilities `TsaTrustSettings`. */
+export interface TsaTrustSettings {
+    trustAnchors?: string | string[]
+    userAnchors?: string | string[]
     [k: string]: unknown
 }
 
@@ -59,14 +71,17 @@ export async function createC2pa (config: Config = {}): Promise<C2paSdk> {
         // Backstop: malformed / truncated / adversarial input must never crash the
         // reader. Individual parsers degrade to Invalid / diagnostics where they can;
         // this guard catches anything that still throws (e.g. a corrupt structure a
-        // parser did not anticipate) and returns null — "no verifiable manifest" —
-        // rather than propagating out of the public fromBlob/fromBlobFragment API.
+        // parser did not anticipate) and returns null — "no verifiable manifest".
+        // The one exception is C2paBoxError: C2PA boxes that resolve to no single
+        // manifest store, which the WASM reader rejects as well, so tampering never
+        // reads as an unsigned asset.
         try {
             const reader = WebCryptoReader.create({ init, fragment })
             if (!reader) return null
             await runVerification(reader, { ...baseSettings, ...settings })
             return reader
-        } catch {
+        } catch (e) {
+            if (e instanceof C2paBoxError) throw e
             return null
         }
     }

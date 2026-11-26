@@ -17,8 +17,13 @@ import { buildBmffTree } from '../../src/bmff/bmffTree'
 
 function buf (rel: string): Uint8Array { return new Uint8Array(readFileSync(`test/fixtures/${rel}`)) }
 
-// v2.2 video, signer valid vs now → Valid (no timestamp/expiry dependency).
-test('conformance 2.2 video (good): reads + Valid', async () => {
+// v2.2 video (Google LLC signer, claim signed 2025-09-19). This asserted `Valid` until
+// the signer cert lapsed vs *now*; trust-off honors now, so it is Invalid on expiry
+// alone — the same boundary already documented for the audio fixture below. Not a
+// regression and not a divergence: c2pa-web 0.13.4 reports the identical two codes and
+// Invalid for this file. Rather than pin a state that flips with the calendar, we assert
+// the parse plus the exact reason, so any *assertion*-level regression still fails here.
+test('conformance 2.2 video (good): reads, and is Invalid on signer expiry alone', async () => {
     const c2pa = await createC2pa()
     const reader = await c2pa.reader.fromBlob('video/mp4', new Blob([buf('conformance/2.2/video-good.mp4')]))
     assert.ok(reader, 'reader')
@@ -26,14 +31,20 @@ test('conformance 2.2 video (good): reads + Valid', async () => {
     const am = ms.manifests?.[ms.active_manifest!]
     assert.equal(am?.claim_version, 2, 'claim v2')
     assert.ok(am?.signature_info?.issuer, 'signer present')
-    assert.equal(ms.validation_state, 'Valid')
+    const codes = new Set((ms.validation_status ?? []).map(s => s.code))
+    assert.ok(codes.has('signingCredential.expired'), 'expired is the gating reason')
+    assert.deepEqual(
+        [...codes].filter(c => !c.startsWith('signingCredential.')),
+        [],
+        'nothing beyond the credential codes — no assertion/hash/structural failure'
+    )
 })
 
 // v1.x Truepic video. Regression for the COSE text-label `"x5chain"` cert chain
 // (this file carries the chain under the string key, not integer label 33); before
 // the fix the active signature couldn't be parsed → claimSignature.missing → Invalid.
-// Its Truepic TSA chains to the bundled Truepic root, so the genTime is honored and
-// the (older) signer is valid at signing time → Valid.
+// A v1 claim needs no timestamp trust, so the validating Truepic token's genTime is
+// honored and the (older) signer is valid at signing time → Valid.
 test('conformance 1.4 video (good, Truepic): reads v1 claim + Valid via x5chain text label', async () => {
     const c2pa = await createC2pa()
     const reader = await c2pa.reader.fromBlob('video/mp4', new Blob([buf('conformance/1.4/video-truepic.mp4')]))
@@ -46,8 +57,8 @@ test('conformance 1.4 video (good, Truepic): reads v1 claim + Valid via x5chain 
 })
 
 // v2.2 audio (m4a, ISO-BMFF audio). We assert structural parse only — its signer cert
-// is expired vs now and its TSA does not chain to a bundled C2PA root, so trust-off
-// reports Invalid (the cloudfront-class timestamp/trust boundary). The conformance
+// is expired vs now and no TSA is trusted without `tsaTrust`, so trust-off reports
+// Invalid (the cloudfront-class timestamp/trust boundary). The conformance
 // catalog expects Valid under a timestamp-honoring config; we do not have a local WASM
 // oracle to pin the trust-off state, so validation_state is intentionally not asserted.
 test('conformance 2.2 audio (good): reads m4a BMFF + extracts signer', async () => {

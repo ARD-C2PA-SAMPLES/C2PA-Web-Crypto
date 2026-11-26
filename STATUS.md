@@ -3,11 +3,41 @@
 A from-scratch, WebCrypto-based C2PA reader/verifier for fragmented BMFF, built to replace
 the `@contentauth/c2pa-web` (WASM) reader surface the `@nettrek/c2pa-hls-bridge` uses
 (`createC2pa → reader.fromBlob / fromBlobFragment` → c2pa-types `ManifestStore`). Validated
-against a captured WASM oracle (trust-off `oracle.json` + trust-on `oracle-trust.json`) over 11
-fixture streams plus the official C2PA public conformance assets. **`npm test` is the source of
-truth (currently 205 tests, green).** This file tracks what is **still open, deferred, or
-knowingly divergent from spec**; it does not narrate landed history (git history is squashed, so
-nothing here relies on it).
+against a captured WASM oracle (**c2pa-web 0.17.2 / c2pa-rs 0.92.2**: trust-off `oracle.json`,
+trust-on `oracle-trust.json`, trust-on with CAWG trust `oracle-trust-cawg.json`) over 11 fixture
+streams plus the official C2PA public conformance assets. **`npm test` is the source of truth
+(currently 298 tests, green).** This file tracks what is **still open, deferred, or knowingly
+divergent from spec**; it does not narrate landed history (git history is squashed, so nothing
+here relies on it).
+
+## Aligned with c2pa-web 0.17.2 / c2pa-rs 0.92.2 (2026-11-25)
+
+- **Oracle re-captured with the stock build.** c2pa-rs 0.91 ships the CAWG Identity 1.3 X.509 codes
+  (c2pa-rs #2516) and the §18.15.4.5 actions rule, so one stock capture now carries both; the former
+  fork-based captures and their test allowances are gone. Flat `validation_status` parity is exact
+  for all 11 streams in all three modes, the full `manifests` map is at parity for every stream.
+- **CAWG identity codes.** An untrusted X.509 identity reports `cawg.x509.credential.untrusted`
+  (trust off and trust on); it still caps the state at `Valid`.
+- **Report shape.** Generic assertion byte strings as `"b64'…'"`; X.509 identity `signature_info`
+  with `common_name` and `time`; ICA summary with `c2paAsset`.
+- **Timestamp trust.** `settings.tsaTrust` supplies the TSA anchors; the library ships none, so
+  without it no timestamp is trusted (as in c2pa-rs). Every v2 claim, ingredients included, honors its
+  timestamp only when the TSA is trusted; `verify.verifyTimestampTrust: false` honors any validating
+  token.
+- **Ingredient reconciliation.** Ingredient findings already recorded by an ingredient assertion at
+  ingestion are not repeated, and an ingredient expiry is dropped when the ingredient attested
+  `claimSignature.insideValidity` for that manifest (c2pa-rs `ValidationResults::from_store`).
+- **Trust.** Every signer is trust-evaluated under `verifyTrust` (ingredient signers report
+  `signingCredential.untrusted` too); a CA certificate outside its validity reports
+  `claimSignature.outsideValidity` (#2480/#2819); the built-in C2PA EKU set always applies, a
+  `trustConfig` adds to it (#2755/#2854); a manifest signer must assert `digitalSignature` (#2972).
+- **BMFF box layout.** More than one manifest store, `original`/`update` without its partner, or a
+  C2PA box resolving to no manifest throws `C2paBoxError` instead of reading as unsigned
+  (#2471/#2606); Merkle `location` must be an in-range integer (#2445).
+- **Actions and ingredient rules.** The full c2pa-rs `verify_actions` set (inception actions,
+  ingredient relationships, translated, transcoded/repackaged, redacted, relatedAssertions,
+  watermark soft binding, icons) and the `ingredient_checks` assertion rules; a redacted hard binding
+  reports `assertion.hardBinding.redacted`.
 
 ## Landed in the pre-release-preview audit (2026-07-02)
 
@@ -27,7 +57,8 @@ Soundness-hardening pass over the whole verification surface (C2PA 2.4 §13/§14
   checked for zero-fill → `cawg.identity.pad.invalid`.
 - **Reader never crashes on malformed input.** Fuzzing found 17 uncaught-throw classes escaping
   `fromBlob`/`fromBlobFragment`; all now degrade to Invalid or `null` (guarded claim/bmff/merkle
-  decodes, a top-level catch, CBOR/JUMBF nesting depth caps, non-spread string decoding).
+  decodes, a top-level catch, CBOR/JUMBF nesting depth caps, non-spread string decoding). The one
+  deliberate exception is `C2paBoxError` (see above), which the WASM reader raises as well.
 
 ## Landed in the pre-publish audit-remediation pass (2026-07-20)
 
@@ -61,10 +92,10 @@ no-ops for the conformant fixtures (recon-gated) and carry synthetic regressions
 - **BMFF conformance (BMFF-2/4/7).** Out-of-order/overlapping/negative subset ranges →
   `assertion.bmffHash.malformed`; the V2 offset marker survives a subset that excludes a box's
   head; a present-but-non-array `merkle` field is malformed (no fall-through to whole-file hash).
-- **Timestamp (TS-1/2/4).** Ingredient manifests honor an embedded `sigTst` genTime only when
-  the token actually validates (imprint + TSA CMS signature + self-consistency), so a forged
-  token can no longer suppress `signingCredential.expired`; OCSP window comparison is epoch-ms
-  (not lexical across mixed ISO forms); the TSA ECDSA curve comes from the key, not the digest.
+- **Timestamp (TS-1/2/4).** A timestamp's `genTime` is honored only when the token validates
+  (imprint + TSA CMS signature + self-consistency), so a forged token cannot suppress
+  `signingCredential.expired`; OCSP window comparison is epoch-ms (not lexical across mixed ISO
+  forms); the TSA ECDSA curve comes from the key, not the digest.
 
 ## Remaining / deferred work
 
@@ -80,55 +111,43 @@ no-ops for the conformant fixtures (recon-gated) and carry synthetic regressions
   unverified. The x509.cose form IS verified. Non-gating for `validation_state`.
 
 ### Cosmetic (not consumed by the bridge/player)
-- **v2 `validation_results` success codes + trust-on flat parity** — `plans/validation-results-v2.md`.
-  The v2 success/informational codes are unpopulated; trust-off flat parity is done (10/11 streams).
+- **v2 `validation_results` success codes** — `plans/validation-results-v2.md`. The v2
+  success/informational codes and `specVersion` are unpopulated; flat parity is done for every mode.
 
-### Optional hardening (non-blocking; noted during the 2026-07-20 remediation)
-These are code-quality/defense-in-depth refactors, not open soundness gaps — the corresponding
-findings are already closed:
+### Optional hardening (non-blocking)
+These are code-quality/defense-in-depth refactors, not open soundness gaps:
 - **Single canonical assertion resolver.** PARSE-1 is fixed by rejecting ambiguous duplicate labels,
-  but assertion resolution is still done in three places (`validateAssertions` `find`,
-  `toManifestStore` last-wins map, `Reader.resourceToBytes` `find`). Folding them into one resolver
-  that rejects ambiguity would prevent future sign-vs-display drift by construction.
-- **Positive-success `validation_state` model.** `Valid` is derived from the absence of `hardFail`
-  (see the load-bearing invariant comment in `verify/verify.ts`). Modelling it on positive success
-  codes (`claimSignature.validated` + inside-validity, as the fork does) would remove the "new
-  ungated failure silently defaults to Valid" footgun; STATE-4 documents the invariant in the
+  but assertion resolution is still done in several places (`validateAssertions` `find`,
+  `toManifestStore` last-wins map, `Reader.resourceToBytes` `find`, the actions rules). Folding them
+  into one resolver that rejects ambiguity would prevent future sign-vs-display drift by construction.
+- **Positive-success `validation_state` model.** `Valid` is derived from the absence of a gating
+  failure (see the load-bearing invariant comment in `verify/verify.ts`). Modelling it on positive
+  success codes (`claimSignature.validated` + inside-validity, as c2pa-rs does) would remove the
+  "new ungated failure silently defaults to Valid" footgun; STATE-4 documents the invariant in the
   meantime.
 
 ### Documented known limitations (verification-surface gaps — see KNOWN-DELTAS.md for rationale)
 These are conformance gaps a `validator` MAY be expected to cover; each is fail-closed or
-non-exploitable and does not affect the ARD product streams. Most are shared with c2pa-rs.
-- **Update-manifest as active manifest (§15.12).** *Now content-bound (STATE-1, 2026-07-20):* the
-  `parentOf` chain is walked to the binding manifest and its hard binding verified, else
-  `claim.hardBindings.missing`. Still deferred: the extra update-manifest structural rules below
-  (thumbnail/multi-asset prohibition, `manifest.multipleParents`).
+non-exploitable and does not affect the ARD product streams.
+- **Update-manifest as active manifest (§15.12).** Content-bound via the `parentOf` chain (STATE-1).
+  Still deferred: the extra update-manifest structural rules (thumbnail/multi-asset prohibition,
+  `manifest.multipleParents`) and composed `original` + `update` boxes (thrown as unsupported).
 - **Redaction claim-signature-hash method (§15.11.3.3.1).** The `assertion.notRedacted` zeroed-content
-  check *is now enforced (STATE-3, 2026-07-20)*. Still deferred: re-validating a redaction-excused
-  ingredient manifest via the claim-signature hash; a missing/undecodable signature on a non-active
-  manifest is not itself a failure.
-- **Assertion-specific + manifest-type semantic validation (§15.10.1.2–.3 / §15.10.3.2 / §15.11.3).**
-  The per-assertion-type validators (actions first-position/ingredient cross-checks, cloud-data,
-  external-reference, session-keys, time-stamp assertion, alternative-content), the extra
-  manifest-type rules (`manifest.multipleParents`, update-manifest thumbnail/multi-asset
-  prohibition, parentOf relationship checks), and ingredient field validation are not implemented.
-  (`assertion.notRedacted` zeroed-content IS now implemented — STATE-3.) Byte-level tampering of any
-  assertion is still caught by the hashed-URI check (§15.10).
+  check is enforced (STATE-3). Still deferred: re-validating a redaction-excused ingredient manifest
+  via the claim-signature hash.
+- **Manifest-type semantic validation (§15.10.1.2–.3 / §15.11.3).** The actions and ingredient
+  assertion rules of c2pa-rs are implemented; cloud-data, external-reference, session-keys,
+  alternative-content validators and `manifest.multipleParents` are not.
 - **Time-stamp assertion (§15.8.1.2) + certificate-status assertion (§15.9) fallbacks.** Only the
   COSE `sigTst`/`sigTst2` timestamp and the active signer's stapled `rVals` OCSP are consumed;
   revocation/timestamp evidence carried by *other* manifests' assertions is not.
-- **Multiple manifest stores / compressed (`brob`) manifests (§15.5).** A second embedded C2PA store
-  is not detected as invalid; an unparseable trailing manifest is dropped rather than rejected.
+- **Compressed (`brob`) manifests (§15.5).** Not decompressed; an unparseable manifest is dropped.
 - **CAWG completeness (§7.1):** `expected_partial_claim`/`expected_claim_generator`/
-  `expected_countersigners`, `hard_binding_incorrect`, and additional `cawg.identity__N` instances
-  are not validated (shared with the c2pa-rs fork).
+  `expected_countersigners`, `hard_binding_incorrect`, X.509 identity expiry, and additional
+  `cawg.identity__N` instances are not validated.
 - **Monolithic Merkle (`fixedBlockSize`/`variableBlockSizes`, §15.12.2.1)** and **multi-asset
   fallback (§18.9)** are unimplemented (fail-closed: reported non-matching).
-- **ECDSA curve/alg cross-acceptance (§13.2.1).** The COSE claim `alg` is now explicitly bound to the
-  leaf key type (COSE-1), so a mismatched alg is rejected rather than relying on WebCrypto to throw.
-  **Ed25519 certificate/OCSP signatures now verify** (COSE-4 chain arm, 2026-07-20). Chain-cert
-  (intermediate) expiry and the §14.5.1.1 profile are enforced only for the active leaf;
-  ingredient/TSA/OCSP-responder key-size and profile checks are partial (shared with c2pa-rs).
+- **TSA/OCSP-responder profile and key-size checks** beyond the active leaf are partial.
 
 ## Spec deviations / parity calls in force
 
@@ -140,54 +159,29 @@ non-exploitable and does not affect the ARD product streams. Most are shared wit
   active-manifest TSA signs this way. Full rationale in KNOWN-DELTAS.md.
 - **`c2pa.hash.collection.data` in the hard-binding set** (§15.10.1.2 / §11.2.2) — c2pa-rs omits it;
   we follow the spec. Oracle-neutral (no fixture uses it).
-- **SHA-1 messageImprint rejected** (§13.1) — spec-correct; *stricter* than c2pa-rs.
 - **BMFF `exact:false` flags matching** — matches the c2pa-rs semantics (box ⊆ desired) rather than
   the spec's literal direction (desired ⊆ box); a parity-over-spec call so real signed assets verify.
 - **Non-BMFF active hard binding reported non-matching** (§15.5.5) — a `c2pa.hash.boxes`/`data`/
   `collection.data` active binding this fragmented-BMFF reader cannot verify is reported
   non-matching (safe direction) rather than silently Valid. No product stream has such a binding.
-
-## Known captured-oracle deltas
-
-- **real_v1 (trust-off)** — its three oldest ingredient signers are reported
-  `signingCredential.expired` by the stock oracle but not by us: we honor each ingredient's
-  embedded timestamp `genTime` unconditionally (the deliberate design that keeps genai Valid), at
-  which those certs were still valid. real_v1 is Invalid either way (cosmetic). Guarded by
-  `test/unit/status-codes.test.ts`.
-- **audio-good.m4a (standalone, trust-off)** — conformant, but its signer is expired vs *now* and
-  its TSA does not chain to a bundled self-signed C2PA root, so trust-off honors *now* → Invalid
-  (same mechanism as cloudfront). No local oracle; the conformance test asserts only parse + signer.
-
-See `test/fixtures/KNOWN-DELTAS.md` for the detailed rationale of each.
-
 ## Operational notes
 
-- **Oracle re-capture requires the fork.** `npm test` uses `src/` + the committed oracle JSONs and
-  needs no fork. But regenerating `oracle-trust.json` (or capturing a *trusted* CAWG identity for
-  the deferred v2 codes) MUST use the fork build in `scratch/c2pa-web-fork`
-  (c2pa-rs `feat/c2pa-cawg-untrusted-differentiation`) — the stock `@contentauth/c2pa-web` 0.12 in
-  `node_modules` produces the pre-fork `signingCredential.untrusted` result and would silently
-  revert the CAWG differentiation. To capture the trusted-CAWG v2 codes, extend
-  `test/oracle/entry.js` `__initTrust` to pass `settings.cawg_trust`, drive `index.html?trust=1`
-  into a *separate* file (do not overwrite the without-`cawgTrust` `oracle-trust.json`).
+- **Oracle re-capture** uses the stock `@contentauth/c2pa-web` devDependency; the procedure is in
+  `test/fixtures/PARITY.md`. Capture all three modes together so they stay one consistent set.
 - **CAWG trust model (do not regress).** The CAWG identity is trust-evaluated against
   `settings.cawgTrust` independently of the claim signer: untrusted (no `cawgTrust` / not
-  allow-listed) → `cawg.identity.untrusted` (flat failure) + gates to Valid; trusted → non-gating
-  (→ Trusted with a trusted claim signer). Only the claim signer drives Trusted. The bridge toggle
-  `enableCawgIdentityTrustVerification` passes the C2PA trust list as `cawgTrust` and is the
+  allow-listed) → `cawg.x509.credential.untrusted` (flat failure) + gates to Valid; trusted →
+  non-gating (→ Trusted with a trusted claim signer). Only the claim signer drives Trusted. The bridge
+  toggle `enableCawgIdentityTrustVerification` passes the C2PA trust list as `cawgTrust` and is the
   intended mechanism — keep it.
 
-## Publish / integration TODO
+## Publish / integration state
 
-- Publish `@nettrek/c2pa-web-crypto`; switch the bridge (`feat/webcrypto`) off the `file:` dogfood
-  dep to the published version. First publish of the scoped package needs `--access public`; a
-  preview should ship under a `preview`/`next` dist-tag (or a `-preview.N` prerelease version).
-- For CAWG `Trusted` parity on the WASM fallback, the fork (`@contentauth/c2pa-web@…fork`) must be
-  published/consumed — otherwise the WASM side diverges from the WebCrypto `Trusted` on CAWG streams.
+- **Published as `0.1.1`** (npm, public) from the squashed public mirror; the bridge declares
+  `@nettrek/c2pa-web-crypto ^0.1.1`. The changes above are unreleased (planned as `0.2.0`, minor:
+  changed CAWG status codes, `C2paBoxError` thrown on rejected box layouts, `tsaTrust`).
 
 ## References (gitignored scratch clones, read-only, Apache-2.0)
 
-- `scratch/c2pa-rs` — authoritative BMFF/Merkle hashing.
-- `scratch/c2pa-rs-fork` — `feat/c2pa-cawg-untrusted-differentiation` (CAWG model).
-- `scratch/c2pa-web-fork` — the fork WASM build (oracle re-capture).
+- `scratch/c2pa-rs` — c2pa-rs `c2pa-v0.92.2`, authoritative validation logic and BMFF/Merkle hashing.
 - `scratch/svta-cml` — SVTA common-media-library c2pa (BMFF primitives).

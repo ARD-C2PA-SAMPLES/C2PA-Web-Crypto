@@ -73,10 +73,18 @@ const cases: Array<[string, (c: CertInfo) => void, string]> = [
     ['non-CA leaf missing EKU', c => { c.hasEku = false; c.eku = [] }, 'missingEku'],
     ['missing KeyUsage', c => { c.keyUsage = undefined }, 'missingKeyUsage'],
     ['non-CA leaf with keyCertSign', c => { c.keyUsage = { digitalSignature: true, nonRepudiation: false, keyCertSign: true } }, 'keyCertSign'],
+    ['manifest signer with nonRepudiation only (c2pa-rs #2972)', c => { c.keyUsage = { digitalSignature: false, nonRepudiation: true, keyCertSign: false } }, 'digitalSignature'],
     ['missing AKI', c => { c.hasAki = false }, 'missingAki'],
     ['unhandled critical extension', c => { c.unhandledCriticalExt = true }, 'unhandledCritical'],
     ['end-entity leaf flagged CA', c => { c.isCa = true /* issuerDer != subjectDer, so not self-signed */; c.hasSki = true }, 'leafIsCa']
 ]
+
+test('a time-stamping cert may rely on nonRepudiation without digitalSignature', () => {
+    const c = baseValidCert()
+    c.eku = ['1.3.6.1.5.5.7.3.8']
+    c.keyUsage = { digitalSignature: false, nonRepudiation: true, keyCertSign: false }
+    assert.equal(checkCertificateProfile(c).valid, true)
+})
 
 for (const [name, mutate, reason] of cases) {
     test(`profile rejects: ${name} → ${reason}`, () => {

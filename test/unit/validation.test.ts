@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createC2pa } from '../../src/createC2pa'
+import { ORACLE_SETTINGS } from '../oracleSettings'
 import { readC2paBox } from '../../src/bmff/c2paBox'
 import { parseJumbf } from '../../src/jumbf/parseJumbf'
 import { parseManifestStore, assertionByLabel } from '../../src/model/parseManifestStore'
@@ -22,7 +23,7 @@ for (const stream of STREAMS) {
     test(`${stream}: fromBlobFragment validation_state matches oracle`, async () => {
         const oracle = JSON.parse(readFileSync(`test/fixtures/${stream}/oracle.json`, 'utf8'))
         const init = fixture(stream, 'init.mp4')
-        const c2pa = await createC2pa()
+        const c2pa = await createC2pa({ settings: ORACLE_SETTINGS })
         for (const seg of SEGS) {
             const reader = await c2pa.reader.fromBlobFragment('video/mp4', new Blob([init]), new Blob([fixture(stream, seg)]))
             assert.ok(reader, `${stream} ${seg}: reader`)
@@ -58,7 +59,7 @@ for (const stream of STREAMS) {
         const seg = fixture(stream, 'seg-00001.m4s')
         const tampered = new Uint8Array(seg)
         tampered[tampered.length - 1] ^= 0xff // corrupt mdat payload
-        const c2pa = await createC2pa()
+        const c2pa = await createC2pa({ settings: ORACLE_SETTINGS })
         const reader = await c2pa.reader.fromBlobFragment('video/mp4', new Blob([init]), new Blob([tampered]))
         assert.equal((await reader!.manifestStore()).validation_state, 'Invalid', 'tampered fragment must be Invalid')
     })

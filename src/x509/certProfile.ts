@@ -14,7 +14,7 @@
 
 import type { CertInfo } from './parseCert'
 import { parseStoreConfig } from './trust'
-import { DEFAULT_TRUST_CONFIG } from './c2paTrustAnchors'
+import { DEFAULT_TRUST_CONFIG } from './defaultTrustConfig'
 import { readTlv, readChildren, content, decodeOid } from './der'
 
 /** Certificate signature algorithms allowed by the C2PA profile (§14.5.1.1). */
@@ -119,10 +119,13 @@ export function checkCertificateProfile (cert: CertInfo): { valid: boolean, reas
     }
 
     // 8. Key Usage: digitalSignature / keyCertSign / nonRepudiation required; a non-CA
-    //    leaf with keyCertSign is invalid.
+    //    leaf with keyCertSign is invalid. A manifest signer must assert digitalSignature;
+    //    only time-stamping and OCSP certs may rely on nonRepudiation (c2pa-rs #2972).
     const ku = cert.keyUsage
     if (!ku) return { valid: false, reason: 'missingKeyUsage' }
     if (ku.keyCertSign && !cert.isCa) return { valid: false, reason: 'keyCertSign' }
+    const signsTimeStampsOrOcsp = cert.eku.includes(EKU_TIMESTAMP) || cert.eku.includes(EKU_OCSP)
+    if (!cert.isCa && !signsTimeStampsOrOcsp && !ku.digitalSignature) return { valid: false, reason: 'digitalSignature' }
     if (!(ku.digitalSignature || ku.keyCertSign || ku.nonRepudiation)) return { valid: false, reason: 'keyUsage' }
 
     // 8. AKI required; SKI required for CAs (not for non-CA leaves).

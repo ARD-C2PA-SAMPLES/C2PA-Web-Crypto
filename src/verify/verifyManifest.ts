@@ -52,9 +52,8 @@ export interface VerifyManifestOptions {
      */
     timestampStore?: TrustStore | null
     /**
-     * Apply the trusted-timestamp gate (used for the active manifest, which
-     * c2pa-rs re-validates live). When false (ingredients, whose validation is
-     * inherited), the embedded `genTime` is honored unconditionally as before.
+     * Apply the trusted-timestamp gate (every v2 claim). When false (v1 claims,
+     * which c2pa-rs checks without timestamp trust), a validating token suffices.
      */
     requireTrustedTimestamp?: boolean
 }
@@ -63,8 +62,8 @@ export interface VerifyManifestOptions {
  * Verifies a manifest's claim signature and signing-certificate validity, and
  * builds its signature_info. Certificate validity is checked at the COSE
  * timestamp (`sigTst`/`sigTst2` genTime) when present, otherwise at `nowIso`.
- * For the active manifest (`requireTrustedTimestamp`), the genTime is only
- * honored when the timestamp is trusted; otherwise validity uses `nowIso`.
+ * With `requireTrustedTimestamp`, the genTime is only honored when the
+ * timestamp is trusted; otherwise validity uses `nowIso`.
  */
 export async function verifyManifestSignature (m: ParsedManifest, nowIso: string, opts: VerifyManifestOptions = {}): Promise<ManifestVerification> {
     const base: ManifestVerification = { label: m.label, signatureInfo: null, signatureValid: false, expired: false, notYetValid: false, refTime: nowIso, attestedTime: null, cert: null, profileValid: false, sign1: null, chain: [] }
@@ -101,21 +100,17 @@ export async function verifyManifestSignature (m: ParsedManifest, nowIso: string
     // C2PA end-entity certificate-profile enforcement (§14.5.1.1), independent of trust.
     const profileValid = cert ? checkCertificateProfile(cert).valid : false
 
-    // Certificate validity at the reference time. The active manifest honors the
-    // timestamp's genTime only when the timestamp is trusted (matching c2pa-rs's
-    // live verify_timestamp_trust check); ingredients honor it unconditionally.
+    // Certificate validity at the reference time: the timestamp's genTime when the
+    // timestamp is trusted (c2pa-rs verify_timestamp_trust), else now. Without the
+    // trust gate (v1 claims) the token must still VALIDATE (messageImprint + TSA CMS
+    // signature + self-consistency), so a forged sigTst cannot suppress an expiry (TS-1).
     let refTime: string
     let attestedTime: string | null = null
+    const ts = await validateTimestamp(sign1, m.claimRaw, opts.timestampStore ?? null)
     if (opts.requireTrustedTimestamp) {
-        const ts = await validateTimestamp(sign1, m.claimRaw, opts.timestampStore ?? null)
         attestedTime = ts.trusted ? ts.genTime : null
         refTime = ts.trusted && ts.genTime ? ts.genTime : nowIso
     } else {
-        // Ingredient inherited-validation (§15.8.2 / TS-1): honor the embedded genTime
-        // only when the token at least VALIDATES (messageImprint + TSA CMS signature +
-        // self-consistency, trust not required). A forged/garbage sigTst thus falls back
-        // to `now` and can no longer suppress signingCredential.expired on an ingredient.
-        const ts = await validateTimestamp(sign1, m.claimRaw, opts.timestampStore ?? null)
         refTime = ts.validated && ts.genTime ? ts.genTime : nowIso
     }
     const expired = cert ? cert.notAfter < refTime : false

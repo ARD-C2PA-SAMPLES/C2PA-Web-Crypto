@@ -114,3 +114,44 @@ export function readC2paBox (u8: Uint8Array): C2paBoxContent | null {
     const box = findC2paBox(u8)
     return box ? parseC2paBox(u8, box) : null
 }
+
+/**
+ * Thrown when an asset's C2PA boxes cannot yield a manifest store the way c2pa-rs
+ * `BmffIO::read_c2pa` would: the WASM reader rejects these assets too, so a tampered
+ * or unsupported layout must not look like an unsigned asset.
+ */
+export class C2paBoxError extends Error {
+    constructor (message: string, readonly kind: 'rejected' | 'unsupported') {
+        super(message)
+        this.name = 'C2paBoxError'
+    }
+}
+
+/**
+ * Resolves the manifest store of an init segment / standalone asset from ALL its
+ * top-level C2PA boxes. Returns null when the asset has no C2PA box at all.
+ * Mirrors c2pa-rs `read_c2pa`: more than one store, an `original` without `update`
+ * (or vice versa), or a C2PA box that resolves to no manifest is rejected.
+ */
+export function readManifestBox (u8: Uint8Array): C2paManifestBox | null {
+    const boxes = findAllC2paBoxes(u8)
+    if (boxes.length === 0) return null
+    let manifest: C2paManifestBox | null = null
+    let original: C2paManifestBox | null = null
+    let update: C2paManifestBox | null = null
+    let stores = 0
+    let updates = 0
+    for (const box of boxes) {
+        const content = parseC2paBox(u8, box)
+        if (!content || content.purpose === 'merkle') continue
+        if (content.purpose === 'update') { update = content; updates++ } else { stores++ }
+        if (content.purpose === 'manifest') manifest = content
+        if (content.purpose === 'original') original = content
+        if (stores > 1 || updates > 1) throw new C2paBoxError('too many manifest stores', 'rejected')
+    }
+    if (original && update) throw new C2paBoxError('original + update manifest stores are not supported', 'unsupported')
+    if (original) throw new C2paBoxError('original manifest without update manifest', 'rejected')
+    if (update) throw new C2paBoxError('update manifest without original manifest', 'rejected')
+    if (!manifest) throw new C2paBoxError('C2PA box present without a readable manifest', 'rejected')
+    return manifest
+}

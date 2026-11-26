@@ -40,6 +40,9 @@ function manifestComponent (url: string): string | null {
     return m ? m[1] : null
 }
 
+/** c2pa-rs `HASH_LABELS`, matched as substrings of a redacted URI. */
+const HARD_BINDING_LABELS = ['c2pa.hash.data', 'c2pa.hash.boxes', 'c2pa.hash.bmff', 'c2pa.hash.collection.data']
+
 /**
  * Validates one manifest's assertions against its claim (§15.10). `buffer` is the
  * JUMBF manifest-store buffer every assertion `box.range` indexes (`ParsedStore.buffer`).
@@ -55,6 +58,10 @@ export async function validateAssertions (m: ParsedManifest, buffer: Uint8Array)
         const label = lastSegment(uri)
         if (label === 'c2pa.actions' || label === 'c2pa.actions.v2') {
             issues.push({ code: 'assertion.action.redacted', label })
+        }
+        // Hard bindings are not redactable (C2PA 2.3+ code, formerly assertion.dataHash.redacted).
+        if (HARD_BINDING_LABELS.some(h => uri.includes(h))) {
+            issues.push({ code: 'assertion.hardBinding.redacted', label })
         }
         const comp = manifestComponent(uri)
         const intoOwnManifest = comp === null || comp === m.label

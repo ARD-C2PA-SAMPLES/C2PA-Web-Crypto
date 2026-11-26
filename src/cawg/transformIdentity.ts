@@ -17,8 +17,8 @@
  * See {@link https://cawg.io/identity/}.
  */
 
-import { decodeSign1, coseAlg, x5chain } from '../cose/decodeSign1'
-import { algSpec } from '../cose/alg'
+import { decodeSign1, x5chain } from '../cose/decodeSign1'
+import { buildSignatureInfo } from '../cose/signatureInfo'
 import { parseCertificate } from '../x509/parseCert'
 import { toJsonValue } from '../util/toJsonValue'
 
@@ -43,6 +43,32 @@ function pickVerifiedIdentity (vi: unknown): Record<string, unknown> | null {
     return out
 }
 
+function base64ToBytes (s: string): number[] {
+    const bin = atob(s)
+    return Array.from(bin, ch => ch.charCodeAt(0))
+}
+
+/** The subject's `c2paAsset` signer payload as c2pa-rs reports it: hashes as byte arrays. */
+function c2paAsset (raw: unknown): Record<string, unknown> | null {
+    if (!raw || typeof raw !== 'object') return null
+    const a = raw as Record<string, unknown>
+    const out: Record<string, unknown> = {}
+    if (Array.isArray(a.referenced_assertions)) {
+        out.referenced_assertions = a.referenced_assertions.map(r => {
+            if (!r || typeof r !== 'object') return r
+            const ref = { ...(r as Record<string, unknown>) }
+            if (typeof ref.hash === 'string') {
+                try { ref.hash = base64ToBytes(ref.hash) } catch { /* keep the raw string */ }
+            }
+            return ref
+        })
+    }
+    for (const [k, v] of Object.entries(a)) {
+        if (k !== 'referenced_assertions') out[k] = v
+    }
+    return out
+}
+
 /**
  * Builds the `IcaCredentialSummary` from a parsed W3C Verifiable Credential: the
  * recognized CredentialV2 fields, `verifiedIdentities` lifted from the first
@@ -63,6 +89,8 @@ function icaCredentialSummary (vc: Record<string, unknown>): Record<string, unkn
     const subject = (Array.isArray(cs) ? cs[0] : cs) as Record<string, unknown> | undefined
     const vis = subject?.verifiedIdentities
     if (Array.isArray(vis)) out.verifiedIdentities = vis.map(pickVerifiedIdentity).filter(Boolean)
+    const asset = c2paAsset(subject?.c2paAsset)
+    if (asset) out.c2paAsset = asset
 
     // Remaining top-level VC properties (extra_properties), excluding the ones
     // already mapped above and credentialSubject (which is collapsed).
@@ -77,7 +105,7 @@ function icaCredentialSummary (vc: Record<string, unknown>): Record<string, unkn
  * Returns the transformed assertion data, or `null` if the value isn't a
  * recognizable CAWG identity assertion (caller should fall back to the raw data).
  */
-export function transformCawgIdentity (decoded: unknown, withholdSignatureInfo = false): Record<string, unknown> | null {
+export function transformCawgIdentity (decoded: unknown, withholdSignatureInfo = false, claimSigningTime?: string): Record<string, unknown> | null {
     if (!decoded || typeof decoded !== 'object') return null
     const d = decoded as Record<string, unknown>
     const signerPayload = d.signer_payload
@@ -111,13 +139,11 @@ export function transformCawgIdentity (decoded: unknown, withholdSignatureInfo =
             const chain = x5chain(sign1)
             if (chain.length > 0) {
                 const cert = parseCertificate(chain[0])
-                const alg = coseAlg(sign1)
-                out.signature_info = {
-                    alg: alg !== undefined ? algSpec(alg)?.signingAlg ?? null : null,
-                    issuer: cert.subject.O ?? null,
-                    cert_serial_number: cert.serialNumber,
-                    revocation_status: true
-                }
+                // c2pa-rs >= 0.91 reports the identity like a claim signature, incl. CN and TSA time.
+                const info = buildSignatureInfo(sign1, cert)
+                // Without its own timestamp the identity inherits the claim's signing time.
+                if (!info.time && claimSigningTime) info.time = claimSigningTime
+                out.signature_info = info
             }
         } catch { /* leave signature_info absent on parse failure */ }
     }

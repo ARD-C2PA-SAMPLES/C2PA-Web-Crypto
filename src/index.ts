@@ -7,10 +7,11 @@
  * reader.fromBlobFragment producing a c2pa-types ManifestStore), with no WASM.
  */
 
-export const VERSION = '0.1.0'
+export const VERSION = '0.2.0'
 
 export { createC2pa } from './createC2pa'
-export type { C2paSdk, ReaderFactory, Config, Settings, TrustSettings } from './createC2pa'
+export { C2paBoxError } from './bmff/c2paBox'
+export type { C2paSdk, ReaderFactory, Config, Settings, TrustSettings, TsaTrustSettings } from './createC2pa'
 export type { Reader, ReaderInput } from './reader/Reader'
 export type {
     ManifestStore,

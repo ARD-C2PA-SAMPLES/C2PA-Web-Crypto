@@ -5,7 +5,8 @@
 //   R521 (P-521 CA) → CHILD (ES512-signed)         — exercises the long-form DER length
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { buildTrustStore, evaluateTrust, ecdsaDerToRaw, verifyCertSignedBy } from '../../src/x509/trust'
+import { readFileSync } from 'node:fs'
+import { buildTrustStore, evaluateTrust, ecdsaDerToRaw, verifyCertSignedBy, parsePemCertificates } from '../../src/x509/trust'
 import { tsaTrustStore } from '../../src/x509/verifyTimestamp'
 import { parseCertificate } from '../../src/x509/parseCert'
 import { x5chain, type CoseSign1 } from '../../src/cose/decodeSign1'
@@ -83,9 +84,24 @@ test('D: EKU-less cert is rejected when the store constrains EKUs (no bypass)', 
     assert.equal(r.trusted, false)
     assert.equal(r.reason, 'eku', 'EKU-less leaf fails the EKU gate rather than skipping it')
 })
-test('D: the same EKU-less cert still anchors when no EKU constraint is configured', async () => {
-    const unconstrained = buildTrustStore(pem('ROOT'), '', '')
-    assert.equal((await evaluateTrust([der('ROOT')], unconstrained, AT)).trusted, true)
+test('D: the built-in C2PA EKU set applies even without a configured trustConfig (c2pa-rs #2755)', async () => {
+    const unconfigured = buildTrustStore(pem('ROOT'), '', '')
+    const r = await evaluateTrust([der('ROOT')], unconfigured, AT)
+    assert.equal(r.trusted, false)
+    assert.equal(r.reason, 'eku')
+})
+
+// ── D2. Every CA certificate must be valid at the reference time (c2pa-rs #2480) ──
+test('D2: an expired intermediate fails trust as expired-in-chain; a valid one anchors', async () => {
+    const fx = (f: string): string => readFileSync(`test/fixtures/upstream/${f}`, 'utf8')
+    const store = buildTrustStore(fx('chain_trust_root.pub'), '', '')
+    const now = new Date().toISOString()
+    const valid = parsePemCertificates(fx('chain_trust_valid.pub'))
+    assert.equal((await evaluateTrust(valid, store, now)).trusted, true, 'valid chain anchors')
+    const expired = parsePemCertificates(fx('chain_trust_expired_intermediate.pub'))
+    const r = await evaluateTrust(expired, store, now)
+    assert.equal(r.trusted, false)
+    assert.equal(r.reason, 'expired-in-chain')
 })
 
 // ── E. TSA trust store drops the private-credential (allow-list) store ────────────

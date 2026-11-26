@@ -8,10 +8,22 @@
  */
 
 import type { ClaimGeneratorInfo, Ingredient, Manifest, ManifestAssertion, ManifestStore, SignatureInfo, ValidationResults, ValidationState, ValidationStatus } from '../types'
-import { toJsonValue } from '../util/toJsonValue'
+import { toJsonValue, toAssertionJson } from '../util/toJsonValue'
 import type { ParsedManifest, ParsedStore, ParsedAssertion } from '../model/parseManifestStore'
 import type { HashedUriRef } from '../claim/parseClaim'
 import { transformCawgIdentity } from '../cawg/transformIdentity'
+import { dataChild } from '../jumbf/parseJumbf'
+import { decodeSign1 } from '../cose/decodeSign1'
+import { signingTime } from '../cose/signatureInfo'
+
+/** The claim's signing time, read straight from its COSE timestamp (no verification needed). */
+function claimSigningTime (m: ParsedManifest, opts: MapOptions): string | undefined {
+    const reported = opts.signatureInfos?.get(m.label)?.time
+    if (reported) return reported
+    const sigData = m.signatureBox ? dataChild(m.signatureBox, 'cbor')?.data : undefined
+    if (!sigData) return undefined
+    try { return signingTime(decodeSign1(sigData)) ?? undefined } catch { return undefined }
+}
 
 export interface MapOptions {
     /** Per-manifest signature info (from COSE/X.509 parsing), keyed by manifest label. */
@@ -198,8 +210,8 @@ function buildManifest (m: ParsedManifest, opts: MapOptions): Manifest {
             // Withhold the identity's signature_info when its COSE signature failed
             // to verify (CAWG Identity §8) — the identity is not surfaced as validated.
             const data = a.label.startsWith('cawg.identity')
-                ? (transformCawgIdentity(a.decoded, opts.cawgWithholdSignatureInfo?.has(m.label) ?? false) ?? toJsonValue(a.decoded))
-                : toJsonValue(a.decoded)
+                ? (transformCawgIdentity(a.decoded, opts.cawgWithholdSignatureInfo?.has(m.label) ?? false, claimSigningTime(m, opts)) ?? toAssertionJson(a.decoded))
+                : toAssertionJson(a.decoded)
             const entry: ManifestAssertion = { label, data }
             // c2pa-rs tags JSON-encoded assertions with kind:"Json"; CBOR is the
             // default and left implicit (ManifestAssertionKind).

@@ -11,6 +11,7 @@
 
 import { parseCertificate, type CertInfo } from './parseCert'
 import { readTlv, readChildren, content, decodeOid } from './der'
+import { DEFAULT_TRUST_CONFIG } from './defaultTrustConfig'
 
 export interface TrustStore {
     anchors: CertInfo[]
@@ -67,7 +68,8 @@ export function buildTrustStore (anchorsPem: string, storeCfg?: string, allowedL
     return {
         anchors,
         anchorsBySubject,
-        allowedEku: parseStoreConfig(storeCfg ?? ''),
+        // The built-in C2PA EKU set always applies; a supplied config only adds to it (c2pa-rs #2755 / #2854).
+        allowedEku: new Set([...parseStoreConfig(DEFAULT_TRUST_CONFIG), ...parseStoreConfig(storeCfg ?? '')]),
         allowedEndEntities: parseAllowedList(allowedList ?? '')
     }
 }

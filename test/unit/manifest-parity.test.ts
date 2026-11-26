@@ -11,6 +11,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createC2pa } from '../../src/createC2pa'
+import { ORACLE_SETTINGS } from '../oracleSettings'
 import type { ManifestStore } from '../../src/types'
 
 interface Spec { init?: string, mp4?: string }
@@ -20,7 +21,7 @@ function buf (rel: string): Uint8Array { return new Uint8Array(readFileSync(`tes
 
 for (const [stream, spec] of Object.entries(STREAMS)) {
     test(`${stream}: full manifests map matches oracle`, async () => {
-        const c2pa = await createC2pa()
+        const c2pa = await createC2pa({ settings: ORACLE_SETTINGS })
         const rel = spec.init ?? spec.mp4!
         const reader = await c2pa.reader.fromBlob('video/mp4', new Blob([buf(rel)]))
         assert.ok(reader, 'reader')

@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createC2pa } from '../../src/createC2pa'
+import { ORACLE_SETTINGS } from '../oracleSettings'
 import type { ManifestStore, SignatureInfo } from '../../src/types'
 
 interface Spec { init?: string, segments?: string[], mp4?: string }
@@ -33,7 +34,7 @@ function sig (s: SignatureInfo | null | undefined): unknown {
 //    manifest stays Valid (its own signer is still within validity).
 //  - real_v1's expired ingredients carry no timestamp → Invalid.
 test('TSA timestamp trust gates expired-signer validation (trust off)', async () => {
-    const c2pa = await createC2pa()
+    const c2pa = await createC2pa({ settings: ORACLE_SETTINGS })
     const read = async (initRel: string, segRel: string): Promise<string | undefined> => {
         const r = await c2pa.reader.fromBlobFragment('video/mp4', new Blob([buf(initRel)]), new Blob([buf(segRel)]))
         return (await r!.manifestStore()).validation_state
@@ -45,7 +46,7 @@ test('TSA timestamp trust gates expired-signer validation (trust off)', async ()
 
 for (const [stream, spec] of Object.entries(STREAMS)) {
     test(`${stream}: validation_state + manifest parity`, async () => {
-        const c2pa = await createC2pa()
+        const c2pa = await createC2pa({ settings: ORACLE_SETTINGS })
         const o = oracle(stream)
 
         if (spec.mp4) {
